@@ -1,6 +1,9 @@
 # Customer/business data — never publish
 data/
 
+# Meta CRM credentials (copy meta_config.example.py to meta_config.py)
+meta_config.py
+
 # Python
 __pycache__/
 *.pyc

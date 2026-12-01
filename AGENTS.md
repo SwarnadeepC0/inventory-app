@@ -26,13 +26,15 @@ The `data/` directory and empty xlsx files are auto-created on first run
 
 ## Architecture
 
-Everything is in **`app.py`** (~1k lines):
+Everything is in **`app.py`** (~1k lines); the Meta CRM integration lives in
+**`meta_crm.py`**:
 
 | Layer | Location |
 |---|---|
 | Excel helpers (read/save inventory, orders, customers) | top of `app.py` (`read_inventory`, `save_order`, `update_customer`, …) |
 | Page routes | `/` (index), `/bill/<order_id>` (printable bill) |
 | JSON API | `/api/dashboard`, `/api/inventory`, `/api/orders`, `/api/customers`, … |
+| Meta CRM | `meta_crm.py` — Conversions API outbound, Lead Ads webhook inbound; config in `meta_config.py` |
 
 Key conventions:
 
@@ -40,6 +42,9 @@ Key conventions:
 - **Excel rows:** header in row 1, data from row 2; always `load_workbook` →
   mutate → `save` in one function call. No ORM, no migrations.
 - **`amount_to_words()`** converts totals to words for printed bills.
+- **Meta CRM credentials** live in `meta_config.py` (gitignored). Copy
+  `meta_config.example.py` and never commit the filled-in file. See
+  `docs/meta-crm-setup.md`.
 
 ## ⚠️ Critical rules
 
@@ -65,11 +70,21 @@ transfer work between agents, and **ask-matt** if unsure which skill fits.
 
 ## Testing
 
-No test suite exists yet. Verify changes manually: start the dev server and
-exercise the index page, the `/api/*` endpoints, and bill rendering.
+```bash
+python -m unittest discover -s tests -v
+```
+
+Covers the Meta CRM integration (normalisation, event payload, webhook
+signatures, duplicate handling). For everything else, verify manually: start the
+dev server and exercise the index page, the `/api/*` endpoints, and bill
+rendering.
 
 ## Deployment
 
 Deployed manually to PythonAnywhere. Code changes sync via git push to this
 repo, then pull on the server and reload the web app from the PythonAnywhere
 dashboard.
+
+`meta_config.py` is not in git: create it once in the server directory (copy
+`meta_config.example.py`) and reload the web app after any credential change.
+Full walkthrough: `docs/meta-crm-setup.md`.
