@@ -27,8 +27,10 @@ jobs:
           }
 
           # App code ONLY. Never deploy data/ (live customer data lives on the
-          # server and is gitignored), .agents/, .github/, docs, or venvs.
+          # server and is gitignored), meta_config.py (server-side secrets),
+          # .agents/, .github/, docs, or venvs.
           upload app.py
+          upload meta_crm.py
           upload requirements.txt
           find templates static -type f -print0 | while IFS= read -r -d '' f; do
             upload "$f"

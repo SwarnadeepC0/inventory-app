@@ -3,6 +3,8 @@ import openpyxl
 from datetime import datetime
 import os
 
+import meta_crm
+
 app = Flask(__name__)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
@@ -52,6 +54,8 @@ CUSTOMER_COLS = [
     'Company Name', 'Email', 'Phone 1', 'Phone 2',
     'GST Treatment', 'Place of Supply', 'Tax Preference',
     'Address Line', 'City', 'State', 'Country', 'Source', 'Created Date',
+    'Meta Lead ID', 'Meta Campaign ID', 'Meta Adset ID', 'Meta Ad ID',
+    'Meta Form ID', 'Meta Page ID',
 ]
 
 
@@ -91,6 +95,12 @@ def read_customers():
             'country': str(row[15] or ''),
             'source': str(row[16] or '') if len(row) > 16 else '',
             'created_date': str(row[17] or '') if len(row) > 17 else '',
+            'meta_lead_id': str(row[18] or '') if len(row) > 18 else '',
+            'meta_campaign_id': str(row[19] or '') if len(row) > 19 else '',
+            'meta_adset_id': str(row[20] or '') if len(row) > 20 else '',
+            'meta_ad_id': str(row[21] or '') if len(row) > 21 else '',
+            'meta_form_id': str(row[22] or '') if len(row) > 22 else '',
+            'meta_page_id': str(row[23] or '') if len(row) > 23 else '',
         })
     wb.close()
     return customers
@@ -112,6 +122,9 @@ def save_customer(c):
         c.get('address_line', ''), c.get('city', ''), c.get('state', ''),
         c.get('country', ''), c.get('source', ''),
         datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        c.get('meta_lead_id', ''), c.get('meta_campaign_id', ''),
+        c.get('meta_adset_id', ''), c.get('meta_ad_id', ''),
+        c.get('meta_form_id', ''), c.get('meta_page_id', ''),
     ])
     wb.save(CUSTOMERS_FILE)
     wb.close()
@@ -124,6 +137,8 @@ def update_customer(display_name, updates):
         'company_name': 5, 'email': 6, 'phone1': 7, 'phone2': 8,
         'gst_treatment': 9, 'place_of_supply': 10, 'tax_preference': 11,
         'address_line': 12, 'city': 13, 'state': 14, 'country': 15, 'source': 16,
+        'meta_lead_id': 18, 'meta_campaign_id': 19, 'meta_adset_id': 20,
+        'meta_ad_id': 21, 'meta_form_id': 22, 'meta_page_id': 23,
     }
     wb = openpyxl.load_workbook(CUSTOMERS_FILE)
     ws = wb.active
@@ -674,6 +689,8 @@ def api_update_status(order_id):
         updates['ship_date'] = datetime.now().strftime('%Y-%m-%d %H:%M')
 
     update_order_fields(order_id, updates)
+    if new_status == 'Payment Received' and old != 'Payment Received':
+        _report_purchase(order)
     return jsonify({'success': True, 'message': f'{order_id} -> {new_status}'})
 
 
@@ -715,6 +732,8 @@ def api_partial_pay(order_id):
             updates['status'] = 'Partially Paid'
 
     update_order_fields(order_id, updates)
+    if balance <= 0:
+        _report_purchase(order)
     return jsonify({
         'success': True,
         'message': f'{order_id}: Received {pay_amount:.2f}, Total paid: {new_paid:.2f}, Balance: {balance:.2f}',
@@ -802,11 +821,16 @@ def api_update_order(order_id):
             'notes': d.get('notes', old_order['notes']),
             'source': old_order.get('source', ''),
             'amount_paid': new_amount_paid,
+            'total_amount': total,
         }
         replace_order(order_id, updated_order)
+        if new_status == 'Payment Received' and old_order['status'] != 'Payment Received':
+            _report_purchase(updated_order)
         return jsonify({'success': True})
     else:
         update_order_fields(order_id, d)
+        if d.get('status') == 'Payment Received' and old_order['status'] != 'Payment Received':
+            _report_purchase(old_order)
         return jsonify({'success': True})
 
 
@@ -860,6 +884,14 @@ def api_create_customer():
     ok, msg = save_customer(d)
     if not ok:
         return jsonify({'success': False, 'error': msg}), 400
+
+    # Mirror the new lead into Meta's Conversions API (no-op until configured).
+    meta_crm.send_lead_event_async(
+        email=d.get('email', ''),
+        phone=d.get('phone1', ''),
+        external_id=d['display_name'],
+        event_id='customer:{0}'.format(d['display_name']),
+    )
     return jsonify({'success': True, 'updated': False, 'message': msg})
 
 
@@ -891,6 +923,60 @@ def api_delete_customer():
 def api_download_customers():
     return send_file(CUSTOMERS_FILE, as_attachment=True,
                      download_name='customers.xlsx')
+
+
+# ---------------------------------------------------------------------------
+# Routes — Meta (Facebook) CRM integration
+# ---------------------------------------------------------------------------
+
+def _report_purchase(order):
+    """Send a Meta Purchase event once for a fully-paid order."""
+    order_id = order['order_id']
+    if meta_crm.purchase_already_sent(order_id):
+        return
+
+    customer = next(
+        (c for c in read_customers()
+         if c['display_name'] == order['customer_name']),
+        None,
+    )
+    grand_total = round(order['total_amount'] * (1 + IGST_RATE / 100), 2)
+
+    meta_crm.send_purchase_event_async(
+        order_id,
+        value=grand_total,
+        currency='INR',
+        email=customer['email'] if customer else '',
+        phone=customer['phone1'] if customer else '',
+        external_id=order['customer_name'],
+    )
+
+
+@app.route('/webhooks/meta', methods=['GET'])
+def meta_webhook_verify():
+    """Meta's webhook verification handshake."""
+    args = request.args
+    if (args.get('hub.mode') == 'subscribe'
+            and meta_crm.verify_token_ok(args.get('hub.verify_token'))):
+        return args.get('hub.challenge', ''), 200, {'Content-Type': 'text/plain'}
+    return 'Forbidden', 403
+
+
+@app.route('/webhooks/meta', methods=['POST'])
+def meta_webhook_receive():
+    """Receive Lead Ads 'leadgen' notifications and store them as customers."""
+    status, payload = meta_crm.handle_webhook(
+        request.get_data(),
+        request.headers.get('X-Hub-Signature-256'),
+        save_customer=save_customer,
+    )
+    return jsonify(payload), status
+
+
+@app.route('/api/meta/status')
+def api_meta_status():
+    """Non-secret view of whether the integration is configured and ready."""
+    return jsonify(meta_crm.status())
 
 
 # ---------------------------------------------------------------------------
