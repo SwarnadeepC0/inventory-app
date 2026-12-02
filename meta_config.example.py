@@ -30,6 +30,13 @@ APP_SECRET = ""
 # Webhooks > Verify token when configuring the callback URL in the app.
 VERIFY_TOKEN = ""
 
+# Shared secret for the Make.com lead bridge (POST /webhooks/leads).
+# Alternative inbound path that needs NO Meta developer app: a Make.com
+# scenario watches Facebook Lead Ads and forwards each lead with this token
+# in the X-Webhook-Token header. Generate with:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+MAKE_WEBHOOK_TOKEN = ""
+
 # Graph API version. v27.0 was current in November 2026.
 API_VERSION = "v27.0"
 

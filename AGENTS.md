@@ -35,6 +35,7 @@ Everything is in **`app.py`** (~1k lines); the Meta CRM integration lives in
 | Page routes | `/` (index), `/bill/<order_id>` (printable bill) |
 | JSON API | `/api/dashboard`, `/api/inventory`, `/api/orders`, `/api/customers`, … |
 | Meta CRM | `meta_crm.py` — Conversions API outbound, Lead Ads webhook inbound; config in `meta_config.py` |
+| Make.com lead bridge | `POST /webhooks/leads` (shared-secret `X-Webhook-Token`) — inbound without a Meta app; see `docs/make-leads-setup.md` |
 
 Key conventions:
 

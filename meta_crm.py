@@ -57,6 +57,7 @@ _DEFAULTS = {
     'send_async': True,          # Send conversion events from a background thread
     'default_country_code': '91',
     'lead_event_source': 'Website CRM',
+    'make_webhook_token': '',     # Shared secret for the Make.com lead bridge (no Meta app needed)
 }
 
 
@@ -651,6 +652,84 @@ def handle_webhook(raw_body, signature_header, save_customer=None):
 
 
 # ---------------------------------------------------------------------------
+# Make.com lead bridge (inbound without a Meta developer app)
+# ---------------------------------------------------------------------------
+
+def make_token_ok(token):
+    """Constant-time check of the shared secret sent by Make.com."""
+    expected = str(CONFIG.get('make_webhook_token') or '')
+    if not expected:
+        log.error('Make webhook rejected: make_webhook_token is not configured')
+        return False
+    return hmac.compare_digest(str(token or ''), expected)
+
+
+def handle_make_lead(payload, save_customer=None):
+    """Process one lead forwarded by a Make.com scenario.
+
+    Accepts either Meta's native shape (``field_data`` list) or a flat dict of
+    fields (``full_name``, ``email``, ``phone_number``, ...). Returns
+    ``(status_code, payload)``. Duplicate lead ids are skipped.
+    """
+    if not isinstance(payload, dict) or not payload:
+        return 400, {'status': 'bad_request', 'error': 'expected a JSON object'}
+
+    leadgen_id = payload.get('leadgen_id') or payload.get('id')
+    if not leadgen_id:
+        return 400, {'status': 'bad_request', 'error': 'missing lead id (leadgen_id or id)'}
+
+    if already_seen(leadgen_id):
+        log.info('Lead %s already processed, skipping', leadgen_id)
+        return 200, {'status': 'ok', 'processed': 0, 'skipped': 1}
+
+    # Normalise to Meta's lead shape so lead_to_customer() can map the fields.
+    lead = {
+        'id': leadgen_id,
+        'form_id': payload.get('form_id', ''),
+        'campaign_id': payload.get('campaign_id', ''),
+        'adset_id': payload.get('adset_id', ''),
+        'ad_id': payload.get('ad_id', ''),
+    }
+    if isinstance(payload.get('field_data'), list):
+        lead['field_data'] = payload['field_data']
+    else:
+        # Flat payload: turn every scalar key/value into Meta-style field_data.
+        skip = {'leadgen_id', 'id', 'form_id', 'campaign_id', 'adset_id',
+                'ad_id', 'page_id', 'created_time', 'token'}
+        lead['field_data'] = [
+            {'name': key, 'values': [str(value)]}
+            for key, value in payload.items()
+            if key not in skip and isinstance(value, (str, int, float))
+        ]
+
+    customer = lead_to_customer(lead)
+    customer['meta_page_id'] = str(payload.get('page_id') or '')
+
+    if save_customer is not None:
+        try:
+            ok, message = save_customer(customer)
+        except Exception as exc:
+            log.error('Lead %s customer save failed: %s', leadgen_id, exc)
+            return 500, {'status': 'error', 'error': 'customer save failed'}
+        if not ok:
+            log.info('Lead %s not added: %s', leadgen_id, message)
+            mark_seen(leadgen_id, {'reason': str(message)})
+            return 200, {'status': 'ok', 'processed': 0, 'skipped': 1,
+                         'reason': str(message)}
+
+    mark_seen(leadgen_id, {
+        'form_id': lead['form_id'],
+        'campaign_id': lead['campaign_id'],
+        'adset_id': lead['adset_id'],
+        'ad_id': lead['ad_id'],
+        'via': 'make.com',
+    })
+    log.info('Lead %s added as customer via Make.com', leadgen_id)
+    return 200, {'status': 'ok', 'processed': 1, 'skipped': 0,
+                 'customer': customer['display_name']}
+
+
+# ---------------------------------------------------------------------------
 # Diagnostics
 # ---------------------------------------------------------------------------
 
@@ -711,6 +790,7 @@ def status():
             'app_secret': bool(cfg.get('app_secret')),
             'verify_token': bool(cfg.get('verify_token')),
             'test_event_code': bool(cfg.get('test_event_code')),
+            'make_webhook_token': bool(cfg.get('make_webhook_token')),
         },
         'lead_event_source': cfg.get('lead_event_source'),
         'processed_leads': len(_load_state()),

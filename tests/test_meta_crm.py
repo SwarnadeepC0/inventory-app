@@ -305,5 +305,91 @@ class PurchaseTests(unittest.TestCase):
         self.assertTrue(meta_crm.purchase_already_sent('ORD0009'))
 
 
+class MakeBridgeTests(unittest.TestCase):
+
+    def setUp(self):
+        self._saved = meta_crm.CONFIG.copy()
+        meta_crm.CONFIG['make_webhook_token'] = 'test-make-secret'
+        self.tmp_dir = tempfile.mkdtemp()
+        self.state_file = os.path.join(self.tmp_dir, 'meta_leads.json')
+        self._state_patch = mock.patch.object(meta_crm, 'LEADS_STATE_FILE', self.state_file)
+        self._state_patch.start()
+
+    def tearDown(self):
+        self._state_patch.stop()
+        meta_crm.CONFIG.clear()
+        meta_crm.CONFIG.update(self._saved)
+        if os.path.exists(self.state_file):
+            os.remove(self.state_file)
+        os.rmdir(self.tmp_dir)
+
+    def test_token_check(self):
+        self.assertTrue(meta_crm.make_token_ok('test-make-secret'))
+        self.assertFalse(meta_crm.make_token_ok('wrong'))
+        self.assertFalse(meta_crm.make_token_ok(''))
+
+    def test_missing_token_config_rejects(self):
+        meta_crm.CONFIG['make_webhook_token'] = ''
+        self.assertFalse(meta_crm.make_token_ok('test-make-secret'))
+
+    def test_field_data_payload_creates_customer(self):
+        payload = {
+            'id': 'make-lead-1',
+            'form_id': 'form-1',
+            'campaign_id': 'camp-1',
+            'field_data': [
+                {'name': 'full_name', 'values': ['Asha Rao']},
+                {'name': 'email', 'values': ['asha@example.com']},
+                {'name': 'phone_number', 'values': ['9876543210']},
+            ],
+        }
+        saved = []
+
+        def save_customer(customer):
+            saved.append(customer)
+            return True, 'ok'
+
+        status, body = meta_crm.handle_make_lead(payload, save_customer=save_customer)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['processed'], 1)
+        self.assertEqual(saved[0]['display_name'], 'Asha Rao')
+        self.assertEqual(saved[0]['meta_campaign_id'], 'camp-1')
+        self.assertEqual(saved[0]['source'], 'Meta Lead Ads')
+
+        # A retry of the same lead must not create a second customer.
+        status, body = meta_crm.handle_make_lead(payload, save_customer=save_customer)
+        self.assertEqual(body['skipped'], 1)
+        self.assertEqual(len(saved), 1)
+
+    def test_flat_payload_creates_customer(self):
+        payload = {
+            'leadgen_id': 'make-lead-2',
+            'full_name': 'Rahul Sen',
+            'email': 'rahul@example.com',
+            'phone_number': '9123456780',
+        }
+        saved = []
+
+        def save_customer(customer):
+            saved.append(customer)
+            return True, 'ok'
+
+        status, body = meta_crm.handle_make_lead(payload, save_customer=save_customer)
+        self.assertEqual(status, 200)
+        self.assertEqual(saved[0]['display_name'], 'Rahul Sen')
+        self.assertEqual(saved[0]['email'], 'rahul@example.com')
+        self.assertEqual(saved[0]['phone1'], '9123456780')
+        self.assertEqual(saved[0]['meta_lead_id'], 'make-lead-2')
+
+    def test_missing_lead_id_is_rejected(self):
+        status, _ = meta_crm.handle_make_lead({'full_name': 'X'},
+                                              save_customer=lambda c: (True, 'ok'))
+        self.assertEqual(status, 400)
+
+    def test_empty_payload_is_rejected(self):
+        status, _ = meta_crm.handle_make_lead({}, save_customer=lambda c: (True, 'ok'))
+        self.assertEqual(status, 400)
+
+
 if __name__ == '__main__':
     unittest.main()
