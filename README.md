@@ -22,6 +22,10 @@ python meta_crm.py status                    # what is configured
 Full setup walkthrough (app, tokens, webhook, testing):
 [`docs/meta-crm-setup.md`](docs/meta-crm-setup.md).
 
+**No Meta developer app?** Inbound leads can instead arrive via a Make.com
+scenario (Facebook Lead Ads → `POST /webhooks/leads`, shared-secret auth).
+Setup: [`docs/make-leads-setup.md`](docs/make-leads-setup.md).
+
 ## Tests
 
 ```bash

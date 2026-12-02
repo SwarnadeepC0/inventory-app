@@ -973,6 +973,23 @@ def meta_webhook_receive():
     return jsonify(payload), status
 
 
+@app.route('/webhooks/leads', methods=['POST'])
+def make_lead_receive():
+    """Receive one lead from a Make.com scenario (Facebook Lead Ads trigger).
+
+    Auth is a shared secret instead of Meta's app-secret signature:
+    send it as the X-Webhook-Token header (or ?token=...).
+    """
+    token = request.headers.get('X-Webhook-Token') or request.args.get('token', '')
+    if not meta_crm.make_token_ok(token):
+        return jsonify({'status': 'forbidden', 'error': 'invalid token'}), 403
+    status, payload = meta_crm.handle_make_lead(
+        request.get_json(silent=True) or {},
+        save_customer=save_customer,
+    )
+    return jsonify(payload), status
+
+
 @app.route('/api/meta/status')
 def api_meta_status():
     """Non-secret view of whether the integration is configured and ready."""
